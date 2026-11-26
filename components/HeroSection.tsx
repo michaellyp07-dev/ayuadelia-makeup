@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { PointerEvent, useRef, useState } from "react";
 
 interface PolaroidItem {
   id: string;
@@ -36,12 +36,89 @@ const HERO_POLAROIDS: PolaroidItem[] = [
   },
 ];
 
+const SWIPE_THRESHOLD_PX = 45;
+const DRAG_ACTIVATION_PX = 8;
+const MAX_DRAG_OFFSET_PX = 130;
+
 export function HeroSection() {
   const [frontIndex, setFrontIndex] = useState<number>(1);
+  const [dragOffsetX, setDragOffsetX] = useState<number>(0);
+  const [isDragging, setIsDragging] = useState<boolean>(false);
+
+  const startXRef = useRef<number | null>(null);
+  const didDragRef = useRef<boolean>(false);
+  const capturedPointerIdRef = useRef<number | null>(null);
+
+  const handlePointerDown = (event: PointerEvent<HTMLDivElement>) => {
+    if (event.pointerType === "mouse" && event.button !== 0) return;
+    startXRef.current = event.clientX;
+    didDragRef.current = false;
+    capturedPointerIdRef.current = null;
+    setIsDragging(true);
+    setDragOffsetX(0);
+  };
+
+  const handlePointerMove = (event: PointerEvent<HTMLDivElement>) => {
+    if (startXRef.current === null) return;
+    const deltaX = event.clientX - startXRef.current;
+
+    if (!didDragRef.current && Math.abs(deltaX) > DRAG_ACTIVATION_PX) {
+      didDragRef.current = true;
+      try {
+        event.currentTarget.setPointerCapture(event.pointerId);
+        capturedPointerIdRef.current = event.pointerId;
+      } catch {
+        // Ignore if pointer capture is unavailable on the current browser.
+      }
+    }
+
+    if (didDragRef.current) {
+      const clamped = Math.max(
+        -MAX_DRAG_OFFSET_PX,
+        Math.min(MAX_DRAG_OFFSET_PX, deltaX)
+      );
+      setDragOffsetX(clamped);
+    }
+  };
+
+  const finishDrag = (event: PointerEvent<HTMLDivElement>) => {
+    if (startXRef.current === null) return;
+
+    if (capturedPointerIdRef.current !== null) {
+      try {
+        event.currentTarget.releasePointerCapture(capturedPointerIdRef.current);
+      } catch {
+        // Ignore if capture was already released.
+      }
+      capturedPointerIdRef.current = null;
+    }
+
+    if (didDragRef.current) {
+      if (dragOffsetX <= -SWIPE_THRESHOLD_PX) {
+        setFrontIndex((prev) => (prev + 1) % HERO_POLAROIDS.length);
+      } else if (dragOffsetX >= SWIPE_THRESHOLD_PX) {
+        setFrontIndex(
+          (prev) => (prev + HERO_POLAROIDS.length - 1) % HERO_POLAROIDS.length
+        );
+      }
+    }
+
+    startXRef.current = null;
+    setIsDragging(false);
+    setDragOffsetX(0);
+  };
+
+  const handleCardClick = (index: number) => {
+    if (didDragRef.current) {
+      didDragRef.current = false;
+      return;
+    }
+    setFrontIndex(index);
+  };
 
   const getSlotPositionClass = (index: number): string => {
     if (index === frontIndex) {
-      return "left-1/2 -translate-x-1/2 top-2 sm:top-3 z-30 rotate-0 scale-100 tactile-card";
+      return "left-1/2 -translate-x-1/2 top-2 sm:top-3 z-30 rotate-0 scale-100 tactile-card cursor-grab active:cursor-grabbing";
     }
     const leftIndex = (frontIndex + 2) % HERO_POLAROIDS.length;
     if (index === leftIndex) {
@@ -118,9 +195,18 @@ export function HeroSection() {
           </div>
 
           <div className="lg:col-span-5">
-            <div className="relative mx-auto w-full max-w-[330px] sm:max-w-[420px] h-[350px] sm:h-[420px] md:h-[440px]">
+            <div
+              onPointerDown={handlePointerDown}
+              onPointerMove={handlePointerMove}
+              onPointerUp={finishDrag}
+              onPointerCancel={finishDrag}
+              className="relative mx-auto w-full max-w-[330px] sm:max-w-[420px] h-[350px] sm:h-[420px] md:h-[440px] touch-pan-y select-none"
+            >
               {HERO_POLAROIDS.map((item, index) => {
                 const isFront = index === frontIndex;
+                const isActiveFrontDrag =
+                  isFront && isDragging && dragOffsetX !== 0;
+
                 return (
                   <button
                     key={item.id}
@@ -131,8 +217,19 @@ export function HeroSection() {
                         ? `${item.caption}, sedang tampil di depan`
                         : `Tampilkan ${item.caption} di posisi paling depan`
                     }
-                    onClick={() => setFrontIndex(index)}
-                    className={`absolute w-[210px] sm:w-[252px] md:w-[264px] bg-white p-2.5 sm:p-3 pb-7 sm:pb-8 rounded-md text-left transition-all duration-300 ease-out motion-reduce:transition-none ${getSlotPositionClass(index)}`}
+                    onClick={() => handleCardClick(index)}
+                    style={
+                      isActiveFrontDrag
+                        ? {
+                            transform: `translateX(calc(-50% + ${dragOffsetX}px)) rotate(${(dragOffsetX * 0.04).toFixed(2)}deg)`,
+                          }
+                        : undefined
+                    }
+                    className={`absolute w-[210px] sm:w-[252px] md:w-[264px] bg-white p-2.5 sm:p-3 pb-7 sm:pb-8 rounded-md text-left ${
+                      isActiveFrontDrag
+                        ? "transition-none"
+                        : "transition-all duration-300 ease-out motion-reduce:transition-none"
+                    } ${getSlotPositionClass(index)}`}
                   >
                     <div className="overflow-hidden rounded-xs border border-[#18181B]/20">
                       <img
@@ -140,8 +237,9 @@ export function HeroSection() {
                         alt={item.alt}
                         width={800}
                         height={1000}
+                        draggable={false}
                         fetchPriority={item.isHeroPrimary ? "high" : undefined}
-                        className="w-full aspect-[4/5] object-cover object-top"
+                        className="w-full aspect-[4/5] object-cover object-top pointer-events-none"
                       />
                     </div>
                     <span className="mt-2.5 flex items-center justify-between gap-2 text-[11px] sm:text-xs text-[#18181B] px-0.5">
@@ -157,7 +255,7 @@ export function HeroSection() {
               })}
             </div>
             <p className="mt-1 text-center text-xs text-[#52525B]">
-              Ketuk salah satu foto Polaroid untuk membawanya ke depan.
+              Ketuk atau geser foto Polaroid untuk melihat tampilan lainnya.
             </p>
           </div>
         </div>
